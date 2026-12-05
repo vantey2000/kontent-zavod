@@ -101,6 +101,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
 .hbtns { display: flex; gap: 8px; }
 .foot { grid-column: 1 / -1; display: grid; gap: 8px; justify-items: center; text-align: center; padding: 8px 0 4px; }
+.inapp { grid-column: 1 / -1; display: grid; gap: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: 14px; background: #24211a; }
+.inapp b { font-size: 16px; } .inapp p { margin: 0; font-size: 14px; line-height: 1.35; }
+.inappb { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .inappb .btn { text-align: center; text-decoration: none; font-size: 14px; }
+.inapp .hint.hot { color: var(--accent); font-weight: 600; }
 .foot .btn { color: var(--fg); text-decoration: none; }
 .promo { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 12px; width: 100%; max-width: 440px; margin-bottom: 6px; text-align: left; text-decoration: none; color: var(--fg); background: var(--panel); border: 1px solid var(--accent); border-radius: 16px; padding: 12px 14px; }
 .promo small { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
@@ -158,6 +162,18 @@ input[type=url] { border-radius: 12px; border: 1px solid var(--line); background
     </div>
     <input id="file" type="file" accept="video/*" hidden>
   </header>
+
+  <!-- 05.12.2026 Андроид внутри Telegram, Instagram, ВК: встроенный браузер не отдаёт собранный ролик ни в «Поделиться», ни в «Скачать»,
+       кнопки молчат, их жмут по много раз (Таня, зум 05.12). Плашка видна сразу, до работы: сделанное здесь в Chrome не переедет -->
+  <div class="inapp" id="inapp" role="alert" hidden>
+    <b>Открой Рилсовую в обычном браузере</b>
+    <p>Внутри <span id="inappWho">Telegram</span> на Андроиде готовый ролик не сохраняется и не выкладывается в Инстаграм</p>
+    <div class="inappb">
+      <a class="btn primary" id="inappGo" href="#">Открыть в браузере</a>
+      <button class="btn" id="inappCopy" type="button">Скопировать ссылку</button>
+    </div>
+    <p class="hint" id="inappHint">Не открылось: нажми ⋮ вверху справа → «Открыть в браузере» или вставь ссылку в Chrome</p>
+  </div>
 
   <section class="uq" id="uq" aria-label="Уникализатор текста">
     <div class="uqp">

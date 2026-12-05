@@ -887,7 +887,8 @@ const EXPORT = (() => {
     let fail = null;
     const enc = new VideoEncoder({ output: sink(muxer), error: (e) => { fail = e; } });
     enc.configure(cfg);
-    const n = Math.max(1, Math.floor(v.duration * FPS));
+    if (!isFinite(v.duration) || !(v.duration > 0)) throw new Error('браузер не узнал длину видео. Сохрани ролик в галерею и загрузи ещё раз');
+    const n = Math.max(1, Math.round(v.duration * FPS));
     v.pause();
     for (let i = 0; i < n; i++) {
       if (fail) throw fail;
@@ -906,36 +907,61 @@ const EXPORT = (() => {
     return new Blob([target.buffer], { type: 'video/mp4' });
   }
 
-  // быстрый путь: ролик проигрывается один раз, каждый показанный кадр сразу кодируется
-  async function playthrough(cfg, v, paint, onProgress) {
+  // быстрый путь: ролик проигрывается один раз, кадры идут ровной сеткой 30 в секунду до полной длины ролика.
+  // 05.12.2026 (жалобы учеников «было 7 с, стало 4 с»): раньше кадр писался только на НОВЫЙ кадр видео. У записи экрана, роликов
+  // из редакторов и видео, где картинка кончается раньше звука, последний кадр стоит секундами без новых кадров, и ролик обрывался
+  // на последнем новом кадре (7 с → 4,03 с в WebKit и Chromium). Теперь каждая клетка сетки пишется из кадра, который в этот
+  // момент стоит на экране (held), застывший кадр держится до конца, как в галерее телефона
+  async function playthrough(cfg, v, paint, onProgress, bg) {
     const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
     const x = cv.getContext('2d');
+    const held = document.createElement('canvas'); held.width = W; held.height = H;
+    const hx = held.getContext('2d');
     const target = new Mp4Muxer.ArrayBufferTarget();
-    const muxer = new Mp4Muxer.Muxer({ target, video: { codec: 'avc', width: W, height: H }, fastStart: 'in-memory', firstTimestampBehavior: 'offset' });
-    let fail = null, last = -1, count = 0;
+    const muxer = new Mp4Muxer.Muxer({ target, video: { codec: 'avc', width: W, height: H, frameRate: FPS }, fastStart: 'in-memory', firstTimestampBehavior: 'offset' });
+    let fail = null, count = 0, lastCb = performance.now(), lastMedia = 0;
     const enc = new VideoEncoder({ output: sink(muxer), error: (e) => { fail = e; } });
     enc.configure(cfg);
     v.pause(); v.loop = false; await seek(v, 0);
+    bg(hx);                                              // первый кадр ролика: из него пишутся клетки до первого нового кадра
+    const total = () => (isFinite(v.duration) && v.duration > 0 ? v.duration : lastMedia + 1 / FPS);
+    // клетки сетки до момента upto (не включая) из кадра, который сейчас стоит на экране
+    const fill = (upto) => {
+      upto = Math.min(upto, total());
+      while (!fail && count / FPS < upto - 1e-3) {
+        const t = count / FPS;
+        paint(x, t, held);
+        const frame = new VideoFrame(cv, { timestamp: Math.round(t * 1e6), duration: Math.round(1e6 / FPS) });
+        enc.encode(frame, { keyFrame: count % (FPS * 2) === 0 });
+        frame.close(); count++;
+      }
+      onProgress(Math.min(1, count / FPS / total()));
+    };
+    let timer = 0;
     const finished = new Promise((res, rej) => {
       const onFrame = (now, meta) => {
         if (fail) return rej(fail);
         const t = meta.mediaTime;
-        if (t > last + 0.001) {
-          last = t;
-          paint(x, t);
-          const frame = new VideoFrame(cv, { timestamp: Math.round(t * 1e6), duration: Math.round(1e6 / FPS) });
-          enc.encode(frame, { keyFrame: count % 60 === 0 });
-          frame.close(); count++;
-          onProgress(Math.min(1, t / v.duration));
+        lastCb = performance.now();
+        if (t > lastMedia - 1e-3) {
+          fill(t);                                       // до нового кадра на экране стоял прежний
+          bg(hx); lastMedia = t;                         // теперь на экране новый кадр
         }
         if (!v.ended) v.requestVideoFrameCallback(onFrame);
       };
       v.requestVideoFrameCallback(onFrame);
+      // новых кадров долго нет (застывший кадр, видео кончилось раньше звука): клетки дописываются по часам ролика
+      timer = setInterval(() => { if (fail) return rej(fail); if (performance.now() - lastCb > 400 && v.currentTime > lastMedia) fill(v.currentTime - 0.1); }, 150);
       v.addEventListener('ended', () => setTimeout(res, 80), { once: true });
     });
     v.playbackRate = 0.5; // вдвое медленнее: телефон успевает нарисовать каждый кадр
     await v.play();
-    try { await finished; } finally { v.playbackRate = 1; v.loop = true; }
+    try { await finished; } finally { clearInterval(timer); v.playbackRate = 1; v.loop = true; }
+    // хвост до полной длины ролика: последний кадр держится. Порциями, чтобы очередь кодировщика не съела память телефона
+    while (!fail && count / FPS < total() - 1e-3) {
+      fill((count + 6) / FPS);
+      while (enc.encodeQueueSize > 6) await sleep(4);
+    }
     await enc.flush();
     if (fail) throw fail;
     if (count < 2) throw new Error('браузер не отдал кадры видео');
@@ -968,10 +994,11 @@ const EXPORT = (() => {
     return new Blob(parts, { type: type.split(';')[0] });
   }
 
-  async function run(v, paint, onProgress) {
+  // bg(x) рисует в x текущий кадр видео 1080×1920 (кадрирование как в превью), paint(x, t, frame) кладёт frame фоном
+  async function run(v, paint, onProgress, bg) {
     const cfg = await pickCodec();
-    const fast = cfg && v.requestVideoFrameCallback;
-    const blob = fast ? await playthrough(cfg, v, paint, onProgress) : cfg ? await webcodecs(cfg, v, paint, onProgress) : await recorder(v, paint, onProgress);
+    const fast = cfg && v.requestVideoFrameCallback && bg;
+    const blob = fast ? await playthrough(cfg, v, paint, onProgress, bg) : cfg ? await webcodecs(cfg, v, paint, onProgress) : await recorder(v, paint, onProgress);
     return { blob, ext: blob.type.includes('webm') ? 'webm' : 'mp4', way: (fast ? 'play ' : cfg ? 'seek ' : 'recorder ') + (cfg ? cfg.codec : '') };
   }
 
@@ -1046,7 +1073,8 @@ let lastStatus = '', fakeStart = performance.now(), atlasWarn = '';
 
 const look = () => STYLES.find(s => s.id === S.look) || STYLES[0];
 const lines = () => S.text.split('\n').map(s => s.trim()).filter(Boolean);
-const dur = () => (hasVideo && isFinite(video.duration) ? video.duration : 4);
+// длина без видео 4 с (превью-градиент). Видео без длины в заголовке файла (Infinity) ready() дочитывает до конца, см. 11-app-main.js
+const dur = () => (hasVideo && isFinite(video.duration) && video.duration > 0 ? video.duration : 4);
 const tOut = () => (S.tOut == null ? dur() : Math.min(S.tOut, dur()));
 
 function cover(x, src, sw, sh) {
@@ -1055,10 +1083,15 @@ function cover(x, src, sw, sh) {
   x.drawImage(src, (1080 - dw) / 2, (1920 - dh) / 2, dw, dh);
 }
 
-// один кадр: фон + заголовок в момент time (секунды ролика)
-function paint(x, time) {
+// фон кадра: текущий кадр видео (или градиент без видео), кадрирование под 1080×1920
+function bg(x) {
   if (hasVideo) cover(x, video, video.videoWidth, video.videoHeight);
   else x.drawImage(demo, 0, 0);
+}
+
+// один кадр: фон + заголовок в момент time (секунды ролика). frame = готовый фон 1080×1920 (сборка держит в нём кадр, стоящий на экране)
+function paint(x, time, frame) {
+  if (frame) x.drawImage(frame, 0, 0); else bg(x);
   if (!L || time < S.tIn || time > tOut()) return;
   const left = tOut() < dur() - 0.05 ? tOut() - time : null;
   ENGINE.draw(x, L, { cx: S.cx, cy: S.cy, scale: S.scale, anim: S.anim, t: time - S.tIn, left });
@@ -1076,8 +1109,34 @@ function rebuild(delay) {
     if (n !== rebuildN) return;
     const opts = { font: S.font, pal: S.pal, colorL: S.cL, colorD: S.cD, halo: S.sh };
     L = lines().length ? ENGINE.layout(buildTitle(st, lines(), opts)) : null;
+    if (keepIn()) persist();                             // новый текст шире: заголовок не вылезает за край кадра
     hideDone();
   }, delay == null ? 120 : delay);
+}
+
+// заголовок целиком в кадре (05.12.2026, Мария Красникова: «съезжает влево весь заголовок»). Касание по видео на телефоне
+// двигает заголовок, а не листает страницу: листая пальцем по видео, его утаскивали за край, и место запоминалось.
+// Теперь буквы не выходят за край кадра ни при перетаскивании, ни от размера, ни от сохранённого раньше места
+const EDGE = 12;
+function keepIn() {
+  const ext = () => {
+    const b = L ? ENGINE.box(L, S.cx, S.cy, S.scale) : null;
+    return b && { x0: Math.min(...b.map(r => r.x0)), x1: Math.max(...b.map(r => r.x1)), y0: Math.min(...b.map(r => r.y0)), y1: Math.max(...b.map(r => r.y1)) };
+  };
+  let e = ext();
+  if (!e) return false;
+  // шире или выше кадра (размер 160% и длинная строка): размер уменьшается, пока буквы не влезут
+  const k = Math.min(1, (1080 - 2 * EDGE) / Math.max(1, e.x1 - e.x0), (1920 - 2 * EDGE) / Math.max(1, e.y1 - e.y0));
+  let changed = false;
+  if (k < 0.999) {
+    S.scale = Math.max(0.4, Math.floor(S.scale * k * 100) / 100); changed = true;
+    if (typeof syncSize === 'function') syncSize();
+    e = ext();
+  }
+  const shift = (a0, a1, size) => a1 - a0 > size - 2 * EDGE ? size / 2 - (a0 + a1) / 2 : a0 < EDGE ? EDGE - a0 : a1 > size - EDGE ? size - EDGE - a1 : 0;
+  const dx = Math.round(shift(e.x0, e.x1, 1080)), dy = Math.round(shift(e.y0, e.y1, 1920));
+  S.cx += dx; S.cy += dy;
+  return changed || !!(dx || dy);
 }
 
 function setStatus(text, cls) {
@@ -1253,12 +1312,13 @@ function buildDrag() {
     const a = [...pts.values()];
     const mid = a.length > 1 ? { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 } : a[0];
     let cx = start.cx + mid.x - start.mid.x;
-    snapGuide = Math.abs(cx - 540) < 22; if (snapGuide) cx = 540;
+    snapGuide = Math.abs(cx - 540) < 34; if (snapGuide) cx = 540;   // 05.12: шире, центр ловится и пальцем на телефоне
     S.cx = Math.round(cx); S.cy = Math.round(start.cy + mid.y - start.mid.y);
     if (a.length > 1 && start.dist > 20) {
       const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
       S.scale = Math.max(0.4, Math.min(1.6, start.scale * d / start.dist)); syncSize();
     }
+    if (keepIn()) snapGuide = S.cx === 540;               // у края кадра заголовок упирается, а не уезжает за край
   });
   const up = (e) => { pts.delete(e.pointerId); snapGuide = false; if (pts.size) snapshot(); else { start = null; persist(); hideDone(); } };
   st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
@@ -1269,7 +1329,7 @@ function syncSize() { $('size').value = Math.round(S.scale * 100); $('sizeV').te
 function buildText() {
   $('txt').value = S.text;
   $('txt').addEventListener('input', e => { S.text = e.target.value; persist(); rebuild(220); });
-  $('size').addEventListener('input', e => { S.scale = e.target.value / 100; syncSize(); persist(); hideDone(); });
+  $('size').addEventListener('input', e => { S.scale = e.target.value / 100; keepIn(); syncSize(); persist(); hideDone(); });
   syncSize();
   const tog = (id, key) => { const b = $(id); b.setAttribute('aria-pressed', String(!!S[key])); b.addEventListener('click', () => { S[key] = !S[key]; b.setAttribute('aria-pressed', String(S[key])); persist(); }); };
   tog('tZones', 'zones'); tog('tGrid', 'grid');
@@ -1302,6 +1362,12 @@ function buildFile() {
     clearTimeout(tapTimer); vidWait = ''; $('vTap').hidden = true;
     if (!video.videoWidth) { video.pause(); return showErr(BAD_VIDEO); }   // звук открылся, картинка нет (HEVC в Chrome)
     hasVideo = true; S.tIn = 0; S.tOut = null; syncTime(); hideDone();
+    // длины нет в заголовке файла (запись экрана, webm): браузер узнаёт её, только дочитав файл до конца
+    if (!isFinite(video.duration)) {
+      const got = () => { if (!isFinite(video.duration)) return; video.removeEventListener('durationchange', got); try { video.currentTime = 0; } catch (e) {} syncTime(); };
+      video.addEventListener('durationchange', got);
+      try { video.currentTime = 1e7; } catch (e) {}
+    }
     // обрезки нет (решение Ивана 30.10), но длинную подложку загружали трое (Варвара, Эльвира, Ира): подсказка, как обрезать
     if (isFinite(video.duration) && video.duration > 15) note(`Видео ${Math.round(video.duration)} с, ролик соберётся на всю длину. Для рилса хватит 7-10 с: обрежь в «Фото» → «Править» и загрузи этот кусок`);
     if (paused) video.pause(); else video.play().catch(() => {});
@@ -1329,6 +1395,33 @@ const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform ==
 const canFile = (f) => { try { return !!(navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } };
 const IOS_SHARE = IOS && canFile(new File([new Uint8Array(1)], 'a.mp4', { type: 'video/mp4' }));
 
+// Андроид внутри приложений (05.12.2026, Таня на зуме: «чтобы загрузить, очень надо много раз тыкать»): встроенный браузер
+// Telegram, Instagram, ВК на WebView (метка «; wv)») не даёт меню «Поделиться» с файлом и не скачивает собранный ролик, кнопки молчат.
+// Плашка вверху ведёт в обычный браузер телефона, «Поделиться» и «Скачать» там говорят то же, а не молчат
+const UA = navigator.userAgent;
+const INAPP = !/Android/.test(UA) ? '' : /Telegram/i.test(UA) ? 'Telegram' : /Instagram/i.test(UA) ? 'Инстаграма' : /VKClient|VKAndroid/i.test(UA) ? 'ВКонтакте'
+  : /FBAN|FBAV|FB_IAB/.test(UA) ? 'Фейсбука' : /; wv\)/.test(UA) ? 'этого приложения' : '';
+function inappWarn(soft) {
+  showErr(soft ? `Ролик не появился в загрузках? Внутри ${INAPP} на Андроиде так бывает: открой Рилсовую в браузере, кнопка вверху страницы`
+    : `Внутри ${INAPP} на Андроиде ролик не выложить и не сохранить: открой Рилсовую в браузере, кнопка вверху страницы`);
+  const b = $('inapp'); if (b) { b.scrollIntoView({ behavior: 'smooth', block: 'start' }); $('inappHint').classList.add('hot'); }
+}
+function buildInapp() {
+  const b = $('inapp'); if (!INAPP || !b) return;
+  $('inappWho').textContent = INAPP; b.hidden = false;
+  const url = location.href.split('#')[0];
+  // intent без имени пакета: Андроид откроет браузер по умолчанию (Chrome, Samsung, Яндекс)
+  $('inappGo').href = 'intent://' + url.replace(/^https?:\/\//, '') + '#Intent;scheme=https;end';
+  $('inappGo').addEventListener('click', () => setTimeout(() => { if (document.visibilityState === 'visible') $('inappHint').classList.add('hot'); }, 1500));
+  $('inappCopy').addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(url); ok = true; } catch (e) { ok = typeof uqCopyOld === 'function' && uqCopyOld(url); }
+    $('inappCopy').textContent = ok ? 'Скопировано' : 'Не скопировалось';
+    $('inappHint').textContent = ok ? 'Открой Chrome, вставь ссылку в адресную строку и открой' : 'Нажми ⋮ вверху справа → «Открыть в браузере»';
+    $('inappHint').classList.add('hot');
+  });
+}
+
 async function make() {
   if (!hasVideo) { armVideo(); return $('file').click(); }   // без видео «Собрать» сразу открывает выбор ролика (27.10: под кнопкой ни строчки)
   if (!L) return showErr('Напиши текст заголовка во вкладке «Заголовок»');
@@ -1336,7 +1429,7 @@ async function make() {
   showErr(''); exporting = true; $('make').disabled = true; $('bar').hidden = false;
   const t0 = performance.now();
   try {
-    const r = await EXPORT.run(video, paint, p => { $('barI').style.width = Math.round(p * 100) + '%'; $('make').textContent = 'Собираю… ' + Math.round(p * 100) + '%'; });
+    const r = await EXPORT.run(video, paint, p => { $('barI').style.width = Math.round(p * 100) + '%'; $('make').textContent = 'Собираю… ' + Math.round(p * 100) + '%'; }, bg);
     outFile = new File([r.blob], 'zagolovok.' + r.ext, { type: r.blob.type }); window.__way = r.way;
     $('make').hidden = true; $('done').hidden = false;
     window.__made = Math.round((performance.now() - t0) / 1000) + ' с, ' + (r.blob.size / 1048576).toFixed(1).replace('.', ',') + ' МБ';   // для проверок
@@ -1360,6 +1453,7 @@ async function share() {
   if (t && !copied && navigator.clipboard) navigator.clipboard.writeText(t).then(() => note(said), () => {});
   try {
     if (canFile(outFile)) await navigator.share({ files: [outFile], title: 'Рилсовая' });
+    else if (INAPP) inappWarn();
     else showErr('На этом устройстве «Поделиться» недоступно. Нажми «Скачать» или открой страницу с телефона');
   } catch (e) {
     if (e && e.name === 'NotAllowedError') { if (copied) copyBlocks = true; showErr('Видео готово, нажми «Поделиться» ещё раз'); }
@@ -1380,10 +1474,11 @@ async function save() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   if (IOS) note('Ролик в «Файлы» → «Загрузки». Чтобы он падал сразу в галерею, открой страницу в Safari');
+  else if (INAPP) inappWarn(true);                       // WebView молча не скачивает: говорим, куда идти, а не молчим
 }
 
 (async function init() {
-  buildTabs(); buildText(); buildColors(); buildHalo(); buildAnims(); buildTime(); buildDrag(); buildFile(); buildFonts();
+  buildInapp(); buildTabs(); buildText(); buildColors(); buildHalo(); buildAnims(); buildTime(); buildDrag(); buildFile(); buildFonts();
   $('make').addEventListener('click', make); $('share').addEventListener('click', share); $('save').addEventListener('click', save);
   if (IOS_SHARE) $('save').textContent = 'В галерею';
   // шрифт догрузился позже сборки заголовка: перерисовать
@@ -2005,7 +2100,12 @@ async function uqFetch() {
       const o = p.cover ? await uqCall('/ocr', { src: p.cover, mode: 'title' }).catch(() => ({ text: '' })) : { text: '' };
       $('uqTitle').value = UNIQ.fixTitle(o.text, p.caption);   // «НЕЗАТУЖНИМИ» → как в подписи (скрин Насти 29.10)
       const more = (dc.n ? '. Строку с чужим ником убрал' : '') + (UNIQ.latin(dc.text) > 0.5 ? '. Текст на английском: нажми «Перевести на русский»' : '');
-      uqSt('uqFetchSt', (o.text ? 'Готово: заголовок и текст под рилсом' : 'Текст забран. На обложке заголовок не нашёлся: загрузи скрин кадра с заголовком') + more, o.text ? 'good' : '');
+      // 05.12.2026 (зум 4 потока: «то вытаскивает текст, то только заголовок»): у рилсов-картинок автор часто ничего не пишет в описании.
+      // Раньше и тогда стояло «Готово: заголовок и текст», поле текста пустое, и казалось, что программа глючит
+      const noText = !dc.text.trim();
+      const NO_TEXT = 'Под этим рилсом автор не написал текста, забирать нечего. Возьми текст с другого рилса на эту тему или напиши свой';
+      uqSt('uqFetchSt', noText ? (o.text ? 'Заголовок с обложки забрал. ' : 'На обложке заголовок не нашёлся: загрузи скрин кадра с заголовком. ') + NO_TEXT
+        : (o.text ? 'Готово: заголовок и текст под рилсом' : 'Текст забран. На обложке заголовок не нашёлся: загрузи скрин кадра с заголовком') + more, o.text && !noText ? 'good' : '');
     } else {
       $('uqTitleBox').hidden = true; $('uqTextLabel').textContent = 'Текст со слайдов'; $('uqTitle').value = '';
       let done = 0, lost = 0;
