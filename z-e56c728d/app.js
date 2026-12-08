@@ -1717,9 +1717,19 @@ const UNIQ = (() => {
   }
 
   // доля латинских букв: английский текст уникализатор портит русскими кусками (скрин Китии 28.10), его сначала переводим
+  // ссылки не считаются: голая ссылка - это не английский текст (Саша 08.12: ссылку на рилс вставил в поле «Текст», страница
+  // попросила перевести, и нейросеть ответила «не могу перейти по ссылке» прямо в поле)
+  const URL_RE = /https?:\/\/\S+|www\.\S+|(?:[\w-]+\.)*instagram\.com\/\S*/gi;
   function latin(t) {
-    const all = String(t || '').match(/\p{L}/gu) || [];
+    const all = String(t || '').replace(URL_RE, ' ').match(/\p{L}/gu) || [];
     return all.length ? all.filter((c) => /[A-Za-z]/.test(c)).length / all.length : 0;
+  }
+
+  // в поле только ссылка, без единой буквы текста вокруг = ссылка (ссылка на Instagram первой), иначе null
+  function onlyLink(t) {
+    const s = String(t || ''), urls = s.match(URL_RE) || [];
+    if (!urls.length || /\p{L}/u.test(s.replace(URL_RE, ' '))) return null;
+    return urls.find((u) => /instagram\.com\//i.test(u)) || urls[0];
   }
 
   // заголовок с обложки против подписи: нейросеть путает букву («НЕЗАТУЖНИМИ» вместо «незамужними», скрин Насти 29.10).
@@ -1791,7 +1801,7 @@ const UNIQ = (() => {
     return s;
   }
 
-  return { words, matched, pct, chunks, locate, guard, spread, pool, pick, build, voiceOk, splice, dashes, unwrap, trimTags, latin, fixTitle, dropForeign, splitPost, withPhrases };
+  return { words, matched, pct, chunks, locate, guard, spread, pool, pick, build, voiceOk, splice, dashes, unwrap, trimTags, latin, onlyLink, fixTitle, dropForeign, splitPost, withPhrases };
 })();
 
 // экран уникализатора: ссылка → текст донора → в каждом окошке (заголовок, текст) плашка N% → результат с подсветкой
@@ -1809,6 +1819,8 @@ const UQ_ERR = {
   network: 'Нет связи с сервером. Проверь интернет и попробуй ещё раз',
   auth: 'Нужен вход через Telegram: 3 генерации бесплатно. Нажми процент ещё раз',
   pay: 'Бесплатные генерации кончились. Подписка - кнопка вверху страницы',
+  link: 'Это ссылка, а не текст. Ссылку на рилс вставляй в поле ссылки сверху и жми «Забрать текст»',
+  refuse: 'Нейросеть не справилась с этим текстом. Проверь, что в поле сам текст, а не ссылка, и попробуй ещё раз',
 };
 const UQ_VOICES = [['o', 'Как в оригинале'], ['m', 'От мужчины'], ['f', 'От женщины'], ['n', 'Со стороны']];
 const UQ_VOICE_NAME = { m: 'от мужского лица', f: 'от женского лица', n: 'со стороны' };
@@ -1941,6 +1953,8 @@ function uqRun(B, nextVariant) {
   if (B.busy) { B.pending = nextVariant || B.pending === 'next' ? 'next' : 'same'; uqBoxSt(B, 'Пересоберу сразу после текущей обработки…'); return; }
   const raw = B.area.value.trim();
   if (!raw) return uqBoxSt(B, B.key === 'title' ? 'Сначала впиши заголовок или забери его по ссылке' : 'Сначала вставь текст или забери его по ссылке', 'err');
+  const lk = UNIQ.onlyLink(raw);
+  if (lk) return uqLink(B, lk);
   // английский текст уникализатор портит русскими кусками (скрин Китии 28.10): сначала перевод
   if (UNIQ.latin(raw) > 0.5) {
     B.pct = 0; press(B.pcts, 'data-pct', ''); B.tr.hidden = false;
@@ -2057,6 +2071,8 @@ async function uqTranslate(B) {
   if (B.busy) return;
   const raw = B.area.value.trim();
   if (!raw) return;
+  const lk = UNIQ.onlyLink(raw);
+  if (lk) return uqLink(B, lk);
   const g = uqGid(raw);
   let out = '';
   await uqWork(B, async (stale) => {
@@ -2074,6 +2090,8 @@ async function uqTranslate(B) {
 // В поле заголовка раскладывается любой такой пост, в поле текста - только когда заголовок пуст и первый абзац похож на заголовок
 function uqPaste(B, e) {
   const T = UQ.B.title, t = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+  const lk = !B.area.value.trim() && UNIQ.onlyLink(t);
+  if (lk) { e.preventDefault(); return uqLink(B, lk); }
   const p = B.key === 'title' ? UNIQ.splitPost(t) : (!T.F && !T.area.value.trim() ? UNIQ.splitPost(t, true) : null);
   if (!p) return;
   e.preventDefault();
@@ -2082,6 +2100,20 @@ function uqPaste(B, e) {
   $('uqTitle').value = p.title; $('uqText').value = p.text; uqDraft();
   for (const X of Object.values(UQ.B)) uqRender(X);
   uqBoxSt(T, 'Разложил пост: первый абзац - заголовок, остальное ушло в «Текст»', 'good');
+}
+
+// ссылка в поле заголовка или текста (Саша 08.12: вставил ссылку на рилс в «Текст», нажал «Перевести на русский» и получил
+// в поле ответ нейросети «не могу перейти по ссылке»). Ссылка на Instagram переезжает в поле ссылки и сразу забирает пост,
+// чужая ссылка остаётся в поле с подсказкой. Нейросети голая ссылка не уходит ни на перевод, ни на процент
+async function uqLink(B, u) {
+  if (!/instagram\.com\//i.test(u)) return uqBoxSt(B, 'Это ссылка, а не текст. По ссылке текст забирается только с Instagram (поле сверху). С другого сайта скопируй сам текст и вставь сюда', 'err');
+  if ($('uqFetch').disabled) return uqBoxSt(B, 'Это ссылка, а не текст. Подожди, пока заберётся пост сверху', 'err');
+  B.area.value = ''; uqReset(B);
+  $('uqUrl').value = /^https?:\/\//i.test(u) ? u : 'https://' + u; uqDraft();
+  await uqFetch();
+  const X = $('uqTitleBox').hidden ? UQ.B.text : B, st = $('uqFetchSt');
+  const cls = st.classList.contains('err') ? 'err' : st.classList.contains('good') ? 'good' : '';
+  uqBoxSt(X, 'Это была ссылка, а не текст: перенёс её в поле ссылки сверху. ' + st.textContent, cls);
 }
 
 async function uqFetch() {
