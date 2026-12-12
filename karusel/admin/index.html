@@ -185,7 +185,10 @@
 <div class="zoom" id="zoom" hidden><img id="zoomimg" alt=""><button class="btn sm" id="zoomclose">Закрыть фото</button></div>
 <script>
 (function(){
-  const API='https://karusel-api.aivan-loginov.workers.dev';
+  // 12.12.2026: основной адрес - свой домен, workers.dev запасной (T2 режет имя workers.dev). Сеть не пустила - второй адрес
+  const API_MAIN='https://karusel-api.ivan-loginov.ru', API_ALT='https://karusel-api.aivan-loginov.workers.dev';
+  let API=API_MAIN;
+  try{ const s=sessionStorage.getItem('kb_api'); if(s===API_MAIN||s===API_ALT) API=s; }catch(e){}
   const $=id=>document.getElementById(id);
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const rub=n=>(Number(n)||0).toLocaleString('ru-RU')+' ₽';
@@ -199,7 +202,10 @@
   window.addEventListener('hashchange',()=>{ if(keyFromHash()){ KEY=localStorage.getItem('kb_admin')||''; start(); } });
 
   async function api(path,opts={}){
-    const r=await fetch(API+path,Object.assign({},opts,{cache:'no-store',headers:Object.assign({'X-Admin-Key':KEY},opts.headers||{})}));
+    const go=()=>fetch(API+path,Object.assign({},opts,{cache:'no-store',headers:Object.assign({'X-Admin-Key':KEY},opts.headers||{})}));
+    let r;
+    try{ r=await go(); }
+    catch(e){ if(API_MAIN===API_ALT) throw e; API=API===API_MAIN?API_ALT:API_MAIN; try{ sessionStorage.setItem('kb_api',API); }catch(_){} r=await go(); }
     const t=await r.text(); let j=null; try{ j=JSON.parse(t); }catch(e){}
     return {status:r.status,j,t};
   }

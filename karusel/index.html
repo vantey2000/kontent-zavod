@@ -9,7 +9,7 @@
 <meta property="og:title" content="Конструктор каруселей - Иван Логинов">
 <meta property="og:description" content="Текст поста и своё фото - слайды 1080×1350 собираются сами">
 <meta property="og:url" content="https://ivan-loginov.ru/karusel/">
-<link rel="preconnect" href="https://karusel-api.aivan-loginov.workers.dev" crossorigin>
+<link rel="preconnect" href="https://karusel-api.ivan-loginov.ru" crossorigin>
 <style>
 @font-face{font-family:'Montserrat';font-style:normal;font-weight:400 800;font-display:swap;src:url(fonts/montserrat-cyr.woff2) format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
 @font-face{font-family:'Montserrat';font-style:normal;font-weight:400 800;font-display:swap;src:url(fonts/montserrat-lat.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
@@ -725,7 +725,34 @@
    Код конструктора в репо сайта не лежит - его отдаёт karusel-api (/api/app) только кабинету с подпиской.
    Он исполняется и сразу убирается из страницы: «Сохранить страницу» не даёт рабочей копии */
 (function(){
-  const API='https://karusel-api.aivan-loginov.workers.dev', BUILD='5a3fbddb8b';
+  const BUILD='bd75b50cbb';
+  /* 12.12.2026: у части операторов (T2 Mobile) режется всё имя *.workers.dev - запрос висит и падает через 25 с
+     («Сервер долго не отвечает»), а те же адреса Cloudflare с другим именем открываются. Основной адрес - свой домен,
+     старый workers.dev - запасной. Какой ответил первым, тем и работаем до конца вкладки (sessionStorage kb_api).
+     Пока свой домен не заработал (DNS ещё на reg.ru), основной падает мгновенно и всё идёт по-старому */
+  const API_MAIN='https://karusel-api.ivan-loginov.ru', API_ALT='https://karusel-api.aivan-loginov.workers.dev';
+  let API=API_MAIN;
+  try{ const s=sessionStorage.getItem('kb_api'); if(s===API_MAIN||s===API_ALT) API=s; }catch(e){}
+  const setApi=b=>{ API=b; try{ sessionStorage.setItem('kb_api',b); }catch(e){} };
+  window.kbApi=()=>API;   // конструктор (app.txt) берёт адрес отсюда на каждом запросе
+  let apiPick=null;
+  function pickApi(){
+    if(apiPick) return apiPick;
+    let s=null; try{ s=sessionStorage.getItem('kb_api'); }catch(e){}
+    if(s===API_MAIN||s===API_ALT||API_MAIN===API_ALT) return (apiPick=Promise.resolve(API));
+    // проба: GET /ping - сервер отвечает 404 сразу, без базы. Любой HTTP-ответ = адрес живой
+    const probe=(b,ms)=>new Promise((ok,no)=>{ const c=new AbortController(), t=setTimeout(()=>c.abort(),ms);
+      fetch(b+'/ping',{cache:'no-store',signal:c.signal}).then(()=>{ clearTimeout(t); ok(b); },e=>{ clearTimeout(t); no(e); }); });
+    apiPick=new Promise(done=>{
+      let fin=false, fails=0, alt=false;
+      const win=b=>{ if(fin) return; fin=true; setApi(b); done(b); };
+      const lose=()=>{ if(++fails>=2&&!fin){ fin=true; done(API); } };   // не ответил никто: дальше честная ошибка в call()
+      const tryAlt=()=>{ if(alt) return; alt=true; probe(API_ALT,20000).then(win,lose); };
+      probe(API_MAIN,20000).then(win,()=>{ lose(); tryAlt(); });
+      setTimeout(tryAlt,3000);   // основной молчит 3 с (висит, а не падает) - параллельно пробуем запасной
+    });
+    return apiPick;
+  }
   const SITE='https://ivan-loginov.ru';
   // витрина «Гайды и курсы Ивана» (16.10.2026, слово Ивана): курсы - только флагман, программы - скорочтение,
   // гайды - только «Распаковка в Claude». Мини-курс и остальные гайды убраны
@@ -756,7 +783,7 @@
   const REF_IN=(params.get('ref')||'').trim();
   if(/^[A-Za-z0-9]{6,12}$/.test(REF_IN)){
     try{ localStorage.setItem('kb_ref',JSON.stringify({c:REF_IN.toLowerCase(),at:Date.now()})); }catch(e){}
-    const hit=()=>{ try{ fetch(API+'/api/ref/hit?c='+encodeURIComponent(REF_IN.toLowerCase()),{cache:'no-store',keepalive:true}).catch(()=>{}); }catch(e){} };
+    const hit=()=>{ try{ pickApi().then(()=>fetch(API+'/api/ref/hit?c='+encodeURIComponent(REF_IN.toLowerCase()),{cache:'no-store',keepalive:true})).catch(()=>{}); }catch(e){} };
     if(document.readyState==='complete') setTimeout(hit,0); else addEventListener('load',()=>setTimeout(hit,0),{once:true});
   }
   const refQ=()=>{ const r=new URLSearchParams(location.search).get('ref'); return r?'?ref='+encodeURIComponent(r):''; };
@@ -780,6 +807,7 @@
   function limited(){ const c=new AbortController(), t=setTimeout(()=>c.abort(),WAIT_MS); return {signal:c.signal,done:()=>clearTimeout(t)}; }
   const SLOW='Сервер долго не отвечает. Обнови страницу. Не помогло - переключись с Wi-Fi на мобильный интернет или наоборот';
   async function call(path,opts={}){
+    await pickApi();
     const headers=Object.assign({},opts.headers||{});
     if(token) headers['Authorization']='Bearer '+token;
     const lim=limited();
@@ -788,7 +816,17 @@
       r=await fetch(API+path,Object.assign({},opts,{headers,cache:'no-store',signal:lim.signal}));
       if(!(r.status===503&&!opts._retried)){ try{ j=await r.json(); }catch(e){ if(e&&e.name==='AbortError') throw e; } }
     }
-    catch(e){ lim.done(); return {status:0,j:{error:e&&e.name==='AbortError'?SLOW:'Нет связи с сервером - проверь интернет и обнови страницу'}}; }
+    catch(e){
+      lim.done();
+      const abort=e&&e.name==='AbortError';
+      // сеть не пустила к этому адресу (запрос до сервера не дошёл) - один раз пробуем второй адрес.
+      // После таймаута повторяем только чтение: запись могла дойти
+      if(!opts._switched&&API_MAIN!==API_ALT&&(!abort||!opts.method||opts.method==='GET')){
+        setApi(API===API_MAIN?API_ALT:API_MAIN);
+        return call(path,Object.assign({},opts,{_switched:true}));
+      }
+      return {status:0,j:{error:abort?SLOW:'Нет связи с сервером - проверь интернет и обнови страницу'}};
+    }
     lim.done();
     if(r.status===503&&!opts._retried){ await new Promise(res=>setTimeout(res,1600)); return call(path,Object.assign({},opts,{_retried:true})); }
     return {status:r.status,j};
@@ -868,10 +906,11 @@
     tick();
   }
 
-  async function loadApp(){
+  async function loadApp(switched){
     if(appLoaded) return backToApp();   // код конструктора уже исполнен (пробный режим -> оплата): второй запуск сломал бы страницу
     show('load');
     $('gloadmsg').textContent='Открываю конструктор…'; $('gloadspin').hidden=false; $('gloadretry').hidden=true;
+    await pickApi();
     const lim=limited();
     let r, code;
     try{
@@ -885,7 +924,11 @@
       if(b&&b!==BUILD&&!reloaded){ lim.done(); try{ sessionStorage.setItem('kb_reload',b); }catch(e){} location.replace(location.pathname+'?v='+encodeURIComponent(b)+refQ().replace('?','&')); return; }
       code=await r.text();
     }
-    catch(e){ lim.done(); return loadFail(e&&e.name==='AbortError'?SLOW:'Нет связи с сервером - проверь интернет и обнови страницу'); }
+    catch(e){
+      lim.done();
+      if(!switched&&API_MAIN!==API_ALT){ setApi(API===API_MAIN?API_ALT:API_MAIN); return loadApp(true); }   // второй адрес, один раз
+      return loadFail(e&&e.name==='AbortError'?SLOW:'Нет связи с сервером - проверь интернет и обнови страницу');
+    }
     lim.done();
     if(params.has('paid')||params.has('v')) history.replaceState(null,'',location.pathname+refQ());
     setSubStat();
