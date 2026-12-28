@@ -1006,11 +1006,11 @@
     setTimeout(() => { const el = document.getElementById('pIncSum'); if (el) el.focus(); }, 250);
   }
 
-  /* ---------- вкладка «Привычки» (28.12.2026): марафон на 180 дней ----------
+  /* ---------- вкладка «Привычки» (28.12.2026): марафон до 1 июля 2027 ----------
      Список: у каждой привычки 7 клеточек текущей недели, понедельник первым. Нажатие на название открывает все
-     180 клеточек. Правда лежит на Маке (planer/habits.py), сюда приходит в DATA.habits. Отметка уходит боту командой
+     клеточки марафона. Правда лежит на Маке (planer/habits.py), сюда приходит в DATA.habits. Отметка уходит боту командой
      «/привычка {…}» тем же путём, что запись дохода, и до ответа Мака рисуется поверх данных из очереди pending() */
-  const HB_DAYS = 180, HB_ROW = 10, HB_BLOCK = 30;
+  const HB_END = '2027-07-01', HB_DAYS = 180, HB_MAX = 366, HB_ROW = 10, HB_BLOCK = 30;   /* край и запасная длина - как в habits.py */
   const HB_WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
   const HB_MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
   let hbOpen = null, hbScroll = 0, hbArm = false;
@@ -1020,25 +1020,28 @@
   const hbDate = (s) => { const d = new Date(s + 'T12:00'); return d.getDate() + NB + HB_MON[d.getMonth()]; };
   const hbIsDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(new Date(s + 'T12:00'));
 
+  const hbEndFor = (start) => (start < HB_END ? HB_END : hbPlus(start, HB_DAYS - 1));
+  const hbMake = (h, marks) => ({ id: h.id, title: h.title, start: h.start, end: h.end || hbEndFor(h.start), marks: new Set(marks) });
+
   /* данные Мака плюс то, что ещё летит к нему: каждая команда ставит состояние, поэтому порядок касаний и решает */
   function hbList() {
     const m = new Map();
-    ((DATA && DATA.habits) || []).forEach((h) => m.set(h.id, { id: h.id, title: h.title, start: h.start, days: h.days || HB_DAYS, marks: new Set(h.marks || []) }));
+    ((DATA && DATA.habits) || []).forEach((h) => m.set(h.id, hbMake(h, h.marks || [])));
     pending().forEach((p) => {
       const a = p.hab;
       if (!a) return;
-      if (a.op === 'add') { if (!m.has(a.id)) m.set(a.id, { id: a.id, title: a.title, start: a.start, days: HB_DAYS, marks: new Set() }); return; }
+      if (a.op === 'add') { if (!m.has(a.id)) m.set(a.id, hbMake(a, [])); return; }
       const h = m.get(a.id);
       if (!h) return;
       if (a.op === 'del') m.delete(a.id);
-      if (a.op === 'edit') { h.title = a.title; h.start = a.start; }
+      if (a.op === 'edit') { h.title = a.title; h.start = a.start; h.end = a.end || hbEndFor(a.start); }
       if (a.op === 'mark') { if (a.on) h.marks.add(a.date); else h.marks.delete(a.date); }
     });
-    return [...m.values()];
+    return [...m.values()].map((h) => Object.assign(h, { days: hbDiff(h.start, h.end) + 1 }));
   }
   function hbStat(h, today) {
     const day = hbDiff(h.start, today) + 1;                 /* какой сегодня день марафона, меньше 1 = ещё не начался */
-    const end = hbPlus(h.start, h.days - 1);
+    const end = h.end;
     let done = 0;
     h.marks.forEach((d) => { if (d >= h.start && d <= end) done += 1; });
     /* серия: сегодня ещё не отмечено - считаем со вчера, день не кончился */
@@ -1076,8 +1079,9 @@
       '<h2 class="hb-h">' + esc(h.title) + '</h2><p class="hb-sub">' + hbWhen(h, s) + ' · ' + hbDate(h.start) + ' - ' + hbDate(s.end) + '</p>' +
       '<div class="hb-stats"><div><b>' + s.done + '</b><span>отмечено из ' + h.days + '</span></div><div><b>' + s.row + '</b><span>подряд</span></div>' +
       '<div><b>' + Math.max(0, h.days - Math.max(0, s.day - 1)) + '</b><span>дней впереди</span></div></div>';
-    for (let b = 0; b * HB_BLOCK < h.days; b += 1) {
-      const from = b * HB_BLOCK, to = Math.min(h.days, from + HB_BLOCK);
+    const blocks = Math.max(1, Math.round(h.days / HB_BLOCK));   /* хвост короче половины месяца прирастает к последнему блоку */
+    for (let b = 0; b < blocks; b += 1) {
+      const from = b * HB_BLOCK, to = b === blocks - 1 ? h.days : from + HB_BLOCK;
       let cells = '', done = 0;
       for (let i = from; i < to; i += 1) {
         const d = hbPlus(h.start, i);
@@ -1098,25 +1102,32 @@
     if (h) { root.innerHTML = hbBig(h, today); return; }
     hbOpen = null;
     root.innerHTML = (list.length ? list.map((x) => hbCard(x, today)).join('')
-      : emptyBox('Привычек пока нет', 'Добавь первую: у неё появятся 7 клеточек недели и 180 клеточек марафона')) +
+      : emptyBox('Привычек пока нет', 'Добавь первую: у неё появятся 7 клеточек недели и клеточки всего марафона до 1 июля')) +
       '<button type="button" class="btn hb-wide hb-add" data-hb-edit="">+ Добавить привычку</button>';
   }
 
   /* ---------- шторка: новая привычка или правка ---------- */
+  function hbBad(start, end) {
+    if (!hbIsDate(start) || !hbIsDate(end)) return 'Выбери первый и последний день';
+    if (end < start) return 'Последний день раньше первого';
+    return hbDiff(start, end) + 1 > HB_MAX ? 'Марафон длиннее года не поместится' : '';
+  }
   function hbSheet(id) {
     const h = id ? hbList().find((x) => x.id === id) : null;
     if (id && !h) return;
-    const today = localToday(), start = h ? h.start : today;
+    const today = localToday(), start = h ? h.start : today, last = h ? h.end : hbEndFor(today);
     hbArm = false;
     openSheet('<h3>' + (h ? 'Изменить привычку' : 'Новая привычка') + '</h3>' +
       '<label class="fl" for="hbTitle">Название</label><input class="inp" id="hbTitle" autocomplete="off" maxlength="80" placeholder="Например: зарядка 10 минут" value="' + esc(h ? h.title : '') + '">' +
-      '<label class="fl" for="hbStart">Первый день марафона</label><input class="inp" id="hbStart" type="date" value="' + esc(start) + '">' +
+      '<div class="frow"><div><label class="fl" for="hbStart">Первый день</label><input class="inp" id="hbStart" type="date" value="' + esc(start) + '"></div>' +
+      '<div><label class="fl" for="hbLast">Последний день</label><input class="inp" id="hbLast" type="date" value="' + esc(last) + '"></div></div>' +
       '<div class="hint" id="hbEnd"></div>' +
       '<div class="acts"><button class="btn pri" type="button" data-hb-save="' + esc(h ? h.id : '') + '">' + (h ? 'Сохранить' : 'Добавить') + '</button>' +
       (h ? '<button class="btn warn wide" type="button" data-hb-del="' + esc(h.id) + '">Удалить привычку</button>' : '') + '</div>');
-    const st = document.getElementById('hbStart'), ti = document.getElementById('hbTitle');
-    const end = () => { document.getElementById('hbEnd').textContent = hbIsDate(st.value) ? HB_DAYS + ' дней, последний ' + hbDate(hbPlus(st.value, HB_DAYS - 1)) : 'Выбери дату'; };
+    const st = document.getElementById('hbStart'), la = document.getElementById('hbLast'), ti = document.getElementById('hbTitle');
+    const end = () => { document.getElementById('hbEnd').textContent = hbBad(st.value, la.value) || 'Клеточек в марафоне: ' + (hbDiff(st.value, la.value) + 1); };
     st.addEventListener('input', end);
+    la.addEventListener('input', end);
     end();
     ti.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') hbSave(h ? h.id : ''); });
     if (!h) setTimeout(() => { if (document.contains(ti)) ti.focus(); }, 250);
@@ -1127,19 +1138,19 @@
     closeSheet();
   }
   function hbSave(id) {
-    const sheet = document.getElementById('sheet'), ti = document.getElementById('hbTitle'), st = document.getElementById('hbStart');
+    const sheet = document.getElementById('sheet'), ti = document.getElementById('hbTitle'), st = document.getElementById('hbStart'), la = document.getElementById('hbLast');
     if (!ti || !sheet.classList.contains('on')) return;      /* шторка уже закрыта: второе нажатие не добавляет вторую привычку */
-    const title = ti.value.replace(/\s+/g, ' ').trim(), start = st.value;
+    const title = ti.value.replace(/\s+/g, ' ').trim(), start = st.value, end = la.value, bad = hbBad(start, end);
     if (!title) return toast('Напиши название привычки');
-    if (!hbIsDate(start)) return toast('Выбери первый день');
+    if (bad) return toast(bad);
     hbHide();
     if (!id) {
-      hbSend({ op: 'add', id: 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title, start });
+      hbSend({ op: 'add', id: 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title, start, end });
       return toast('Привычка добавлена');
     }
     const h = hbList().find((x) => x.id === id);
-    if (!h || (h.title === title && h.start === start)) return;
-    hbSend({ op: 'edit', id, title, start });
+    if (!h || (h.title === title && h.start === start && h.end === end)) return;
+    hbSend({ op: 'edit', id, title, start, end });
     toast('Сохранено');
   }
   function hbMark(id, date) {
