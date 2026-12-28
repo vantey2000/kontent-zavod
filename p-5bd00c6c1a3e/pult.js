@@ -1006,13 +1006,16 @@
     setTimeout(() => { const el = document.getElementById('pIncSum'); if (el) el.focus(); }, 250);
   }
 
-  /* ---------- вкладка «Привычки» (28.12.2026): марафон до 1 июля 2027 ----------
+  /* ---------- вкладка «Привычки» (28.12.2026): марафон с 1 января до 1 июля 2027 ----------
      Список: у каждой привычки 7 клеточек текущей недели, понедельник первым. Нажатие на название открывает все
      клеточки марафона. Правда лежит на Маке (planer/habits.py), сюда приходит в DATA.habits. Отметка уходит боту командой
      «/привычка {…}» тем же путём, что запись дохода, и до ответа Мака рисуется поверх данных из очереди pending() */
-  const HB_END = '2027-07-01', HB_DAYS = 180, HB_MAX = 366, HB_ROW = 10, HB_BLOCK = 30;   /* край и запасная длина - как в habits.py */
+  const HB_START = '2027-01-01';                           /* раньше этого дня отметки пробные */
+  const HB_END = '2027-07-01', HB_DAYS = 180, HB_MAX = 366;   /* край и запасная длина - как в habits.py */
+  const HB_ROW = 8;                                        /* 8 в ряд: любой месяц ложится в четыре ряда */
   const HB_WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
   const HB_MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const HB_MONTH = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
   let hbOpen = null, hbScroll = 0, hbArm = false;
   const hbYmd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const hbPlus = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return hbYmd(d); };
@@ -1037,20 +1040,38 @@
       if (a.op === 'edit') { h.title = a.title; h.start = a.start; h.end = a.end || hbEndFor(a.start); }
       if (a.op === 'mark') { if (a.on) h.marks.add(a.date); else h.marks.delete(a.date); }
     });
-    return [...m.values()].map((h) => Object.assign(h, { days: hbDiff(h.start, h.end) + 1 }));
+    return [...m.values()];
   }
+  /* марафон идёт с 1 января (слово Ивана 28.12): отметки до этого дня пробные, в счёт и в серию марафона не входят */
   function hbStat(h, today) {
-    const day = hbDiff(h.start, today) + 1;                 /* какой сегодня день марафона, меньше 1 = ещё не начался */
-    const end = h.end;
+    const end = h.end, first = h.start < HB_START && end >= HB_START ? HB_START : h.start;
+    const demo = today >= h.start && today < first;
+    const from = demo ? h.start : first, to = demo ? hbPlus(first, -1) : end;
     let done = 0;
-    h.marks.forEach((d) => { if (d >= h.start && d <= end) done += 1; });
+    h.marks.forEach((d) => { if (d >= from && d <= to) done += 1; });
     /* серия: сегодня ещё не отмечено - считаем со вчера, день не кончился */
-    let row = 0, d = today > end ? end : today;
+    let row = 0, d = today > to ? to : today;
     if (!h.marks.has(d) && d === today) d = hbPlus(d, -1);
-    while (d >= h.start && h.marks.has(d)) { row += 1; d = hbPlus(d, -1); }
-    return { day, end, done, row };
+    while (d >= from && h.marks.has(d)) { row += 1; d = hbPlus(d, -1); }
+    /* day: какой сегодня день марафона, меньше 1 = ещё не начался; trial: сколько пробных дней до него */
+    return { day: hbDiff(first, today) + 1, total: hbDiff(first, end) + 1, trial: hbDiff(h.start, first), first, demo, end, done, row };
   }
-  const hbWhen = (h, s) => (s.day < 1 ? 'старт ' + hbDate(h.start) : s.day > h.days ? 'марафон окончен' : 'день ' + s.day + ' из ' + h.days);
+  const hbWhen = (h, s) => (s.demo ? 'пробные дни · старт ' + hbDate(s.first) : s.day < 1 ? 'старт ' + hbDate(s.first)
+    : s.day > s.total ? 'марафон окончен' : 'день ' + s.day + ' из ' + s.total);
+  /* блоки большого экрана: пробные дни, потом календарные месяцы, каждый с 1-го числа */
+  function hbBlocks(h, s) {
+    const out = [];
+    if (s.trial) {
+      const b = hbPlus(s.first, -1), same = h.start.slice(0, 7) === b.slice(0, 7);
+      out.push({ name: 'Пробные дни · ' + (h.start === b ? hbDate(b) : (same ? +h.start.slice(8) + '-' : hbDate(h.start) + ' - ') + hbDate(b)), a: h.start, b });
+    }
+    for (let a = s.first.slice(0, 8) + '01'; a <= h.end;) {
+      const next = hbPlus(a, 31).slice(0, 8) + '01', b = hbPlus(next, -1);
+      out.push({ name: HB_MONTH[+a.slice(5, 7) - 1], a, b: b < h.end ? b : h.end });
+      a = next;
+    }
+    return out;
+  }
 
   function hbCell(h, s, date, today, inner, label) {
     const on = h.marks.has(date), out = date < h.start || date > s.end;
@@ -1076,21 +1097,19 @@
   function hbBig(h, today) {
     const s = hbStat(h, today);
     let html = '<button type="button" class="hb-back" data-hb-back="1">‹ Все привычки</button>' +
-      '<h2 class="hb-h">' + esc(h.title) + '</h2><p class="hb-sub">' + hbWhen(h, s) + ' · ' + hbDate(h.start) + ' - ' + hbDate(s.end) + '</p>' +
-      '<div class="hb-stats"><div><b>' + s.done + '</b><span>отмечено из ' + h.days + '</span></div><div><b>' + s.row + '</b><span>подряд</span></div>' +
-      '<div><b>' + Math.max(0, h.days - Math.max(0, s.day - 1)) + '</b><span>дней впереди</span></div></div>';
-    const blocks = Math.max(1, Math.round(h.days / HB_BLOCK));   /* хвост короче половины месяца прирастает к последнему блоку */
-    for (let b = 0; b < blocks; b += 1) {
-      const from = b * HB_BLOCK, to = b === blocks - 1 ? h.days : from + HB_BLOCK;
-      let cells = '', done = 0;
-      for (let i = from; i < to; i += 1) {
-        const d = hbPlus(h.start, i);
-        if (h.marks.has(d)) done += 1;
-        cells += hbCell(h, s, d, today, String(i + 1), 'день ' + (i + 1) + ', ' + hbDate(d));
+      '<h2 class="hb-h">' + esc(h.title) + '</h2><p class="hb-sub">' + hbWhen(h, s) + ' · ' + hbDate(s.first) + ' - ' + hbDate(s.end) + '</p>' +
+      '<div class="hb-stats"><div><b>' + s.done + '</b><span>отмечено из ' + (s.demo ? s.trial + ' пробных' : s.total) + '</span></div><div><b>' + s.row + '</b><span>подряд</span></div>' +
+      (s.demo ? '<div><b>' + hbDiff(today, s.first) + '</b><span>до старта, дней</span></div></div>'
+        : '<div><b>' + Math.max(0, s.total - Math.max(0, s.day - 1)) + '</b><span>дней впереди</span></div></div>');
+    hbBlocks(h, s).forEach((m) => {
+      let cells = '', done = 0, all = 0;
+      for (let d = m.a; d <= m.b; d = hbPlus(d, 1)) {
+        if (d >= h.start) { all += 1; if (h.marks.has(d)) done += 1; }
+        cells += hbCell(h, s, d, today, String(+d.slice(8)), hbDate(d));
       }
-      html += '<div class="hb-mon"><span>Месяц ' + (b + 1) + ' · ' + hbDate(hbPlus(h.start, from)) + ' - ' + hbDate(hbPlus(h.start, to - 1)) + '</span><b>' + done + '/' + (to - from) + '</b></div>' +
+      html += '<div class="hb-mon"><span>' + m.name + '</span><b>' + done + '/' + all + '</b></div>' +
         '<div class="hb-grid" style="grid-template-columns:repeat(' + HB_ROW + ',1fr)">' + cells + '</div>';
-    }
+    });
     return html + '<button type="button" class="btn hb-wide" data-hb-edit="' + esc(h.id) + '">Изменить привычку</button>';
   }
   function renderHabits() {
@@ -1107,6 +1126,10 @@
   }
 
   /* ---------- шторка: новая привычка или правка ---------- */
+  function hbCount(start, end) {
+    const s = hbStat({ start, end, marks: new Set() }, localToday());
+    return 'Клеточек в марафоне: ' + s.total + (s.trial ? ', до него пробных дней: ' + s.trial : '');
+  }
   function hbBad(start, end) {
     if (!hbIsDate(start) || !hbIsDate(end)) return 'Выбери первый и последний день';
     if (end < start) return 'Последний день раньше первого';
@@ -1125,7 +1148,7 @@
       '<div class="acts"><button class="btn pri" type="button" data-hb-save="' + esc(h ? h.id : '') + '">' + (h ? 'Сохранить' : 'Добавить') + '</button>' +
       (h ? '<button class="btn warn wide" type="button" data-hb-del="' + esc(h.id) + '">Удалить привычку</button>' : '') + '</div>');
     const st = document.getElementById('hbStart'), la = document.getElementById('hbLast'), ti = document.getElementById('hbTitle');
-    const end = () => { document.getElementById('hbEnd').textContent = hbBad(st.value, la.value) || 'Клеточек в марафоне: ' + (hbDiff(st.value, la.value) + 1); };
+    const end = () => { document.getElementById('hbEnd').textContent = hbBad(st.value, la.value) || hbCount(st.value, la.value); };
     st.addEventListener('input', end);
     la.addEventListener('input', end);
     end();
@@ -1157,7 +1180,7 @@
     const h = hbList().find((x) => x.id === id);
     if (!h) return;
     const s = hbStat(h, localToday());
-    if (date < h.start) return toast('Марафон начинается ' + hbDate(h.start) + '. Дату можно сменить карандашом');
+    if (date < h.start) return toast('Привычка начинается ' + hbDate(h.start) + '. Дату можно сменить карандашом');
     if (date > s.end) return toast('Марафон закончился ' + hbDate(s.end));
     if (date > localToday()) return toast('Этот день ещё не наступил');
     const on = !h.marks.has(date);
