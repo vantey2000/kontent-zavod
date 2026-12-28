@@ -1006,6 +1006,174 @@
     setTimeout(() => { const el = document.getElementById('pIncSum'); if (el) el.focus(); }, 250);
   }
 
+  /* ---------- вкладка «Привычки» (28.12.2026): марафон на 180 дней ----------
+     Список: у каждой привычки 7 клеточек текущей недели, понедельник первым. Нажатие на название открывает все
+     180 клеточек. Правда лежит на Маке (planer/habits.py), сюда приходит в DATA.habits. Отметка уходит боту командой
+     «/привычка {…}» тем же путём, что запись дохода, и до ответа Мака рисуется поверх данных из очереди pending() */
+  const HB_DAYS = 180, HB_ROW = 10, HB_BLOCK = 30;
+  const HB_WD = ['пн', 'вт', 'ср', 'чт', 'пт', 'сб', 'вс'];
+  const HB_MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  let hbOpen = null, hbScroll = 0, hbArm = false;
+  const hbYmd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const hbPlus = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return hbYmd(d); };
+  const hbDiff = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+  const hbDate = (s) => { const d = new Date(s + 'T12:00'); return d.getDate() + NB + HB_MON[d.getMonth()]; };
+  const hbIsDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && !isNaN(new Date(s + 'T12:00'));
+
+  /* данные Мака плюс то, что ещё летит к нему: каждая команда ставит состояние, поэтому порядок касаний и решает */
+  function hbList() {
+    const m = new Map();
+    ((DATA && DATA.habits) || []).forEach((h) => m.set(h.id, { id: h.id, title: h.title, start: h.start, days: h.days || HB_DAYS, marks: new Set(h.marks || []) }));
+    pending().forEach((p) => {
+      const a = p.hab;
+      if (!a) return;
+      if (a.op === 'add') { if (!m.has(a.id)) m.set(a.id, { id: a.id, title: a.title, start: a.start, days: HB_DAYS, marks: new Set() }); return; }
+      const h = m.get(a.id);
+      if (!h) return;
+      if (a.op === 'del') m.delete(a.id);
+      if (a.op === 'edit') { h.title = a.title; h.start = a.start; }
+      if (a.op === 'mark') { if (a.on) h.marks.add(a.date); else h.marks.delete(a.date); }
+    });
+    return [...m.values()];
+  }
+  function hbStat(h, today) {
+    const day = hbDiff(h.start, today) + 1;                 /* какой сегодня день марафона, меньше 1 = ещё не начался */
+    const end = hbPlus(h.start, h.days - 1);
+    let done = 0;
+    h.marks.forEach((d) => { if (d >= h.start && d <= end) done += 1; });
+    /* серия: сегодня ещё не отмечено - считаем со вчера, день не кончился */
+    let row = 0, d = today > end ? end : today;
+    if (!h.marks.has(d) && d === today) d = hbPlus(d, -1);
+    while (d >= h.start && h.marks.has(d)) { row += 1; d = hbPlus(d, -1); }
+    return { day, end, done, row };
+  }
+  const hbWhen = (h, s) => (s.day < 1 ? 'старт ' + hbDate(h.start) : s.day > h.days ? 'марафон окончен' : 'день ' + s.day + ' из ' + h.days);
+
+  function hbCell(h, s, date, today, inner, label) {
+    const on = h.marks.has(date), out = date < h.start || date > s.end;
+    const cls = 'hb-c' + (out ? ' hb-out' : on ? ' hb-on' : date > today ? ' hb-next' : date < today ? ' hb-miss' : '') + (date === today ? ' hb-today' : '');
+    return '<button type="button" class="' + cls + '" data-hb-mark="' + date + '" data-hb-id="' + esc(h.id) + '" aria-pressed="' + (on && !out) + '" aria-label="' + esc(label) + '">' + inner + '</button>';
+  }
+  const HB_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 12.5l4.3 4.3 8.7-9.3"/></svg>';
+  const HB_PEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/><path d="M14.5 6.5l3 3"/></svg>';
+
+  function hbCard(h, today) {
+    const s = hbStat(h, today);
+    const mon = hbPlus(today, -((new Date(today + 'T12:00').getDay() + 6) % 7));
+    let week = '';
+    for (let i = 0; i < 7; i += 1) {
+      const d = hbPlus(mon, i);
+      week += '<div class="hb-d' + (d === today ? ' hb-now' : '') + '"><span>' + HB_WD[i] + '</span>' + hbCell(h, s, d, today, HB_CHECK, h.title + ', ' + HB_WD[i] + ' ' + hbDate(d)) + '</div>';
+    }
+    return '<article class="hb-card"><div class="hb-top"><button type="button" class="hb-name" data-hb-open="' + esc(h.id) + '"><b>' + esc(h.title) + '</b>' +
+      '<span>' + hbWhen(h, s) + ' · отмечено ' + s.done + ' <i aria-hidden="true">›</i></span></button>' +
+      '<button type="button" class="hb-pen" data-hb-edit="' + esc(h.id) + '" aria-label="Изменить привычку">' + HB_PEN + '</button></div>' +
+      '<div class="hb-week">' + week + '</div></article>';
+  }
+  function hbBig(h, today) {
+    const s = hbStat(h, today);
+    let html = '<button type="button" class="hb-back" data-hb-back="1">‹ Все привычки</button>' +
+      '<h2 class="hb-h">' + esc(h.title) + '</h2><p class="hb-sub">' + hbWhen(h, s) + ' · ' + hbDate(h.start) + ' - ' + hbDate(s.end) + '</p>' +
+      '<div class="hb-stats"><div><b>' + s.done + '</b><span>отмечено из ' + h.days + '</span></div><div><b>' + s.row + '</b><span>подряд</span></div>' +
+      '<div><b>' + Math.max(0, h.days - Math.max(0, s.day - 1)) + '</b><span>дней впереди</span></div></div>';
+    for (let b = 0; b * HB_BLOCK < h.days; b += 1) {
+      const from = b * HB_BLOCK, to = Math.min(h.days, from + HB_BLOCK);
+      let cells = '', done = 0;
+      for (let i = from; i < to; i += 1) {
+        const d = hbPlus(h.start, i);
+        if (h.marks.has(d)) done += 1;
+        cells += hbCell(h, s, d, today, String(i + 1), 'день ' + (i + 1) + ', ' + hbDate(d));
+      }
+      html += '<div class="hb-mon"><span>Месяц ' + (b + 1) + ' · ' + hbDate(hbPlus(h.start, from)) + ' - ' + hbDate(hbPlus(h.start, to - 1)) + '</span><b>' + done + '/' + (to - from) + '</b></div>' +
+        '<div class="hb-grid" style="grid-template-columns:repeat(' + HB_ROW + ',1fr)">' + cells + '</div>';
+    }
+    return html + '<button type="button" class="btn hb-wide" data-hb-edit="' + esc(h.id) + '">Изменить привычку</button>';
+  }
+  function renderHabits() {
+    const root = document.getElementById('v-habits');
+    if (!root) return;
+    if (DATA && DATA.habits_bad) { root.innerHTML = emptyBox('Привычки не прочитались', 'Отметки на Маке целы, но файл не открылся. Покажи этот экран Claude'); return; }
+    const today = localToday(), list = hbList();
+    const h = hbOpen && list.find((x) => x.id === hbOpen);
+    if (h) { root.innerHTML = hbBig(h, today); return; }
+    hbOpen = null;
+    root.innerHTML = (list.length ? list.map((x) => hbCard(x, today)).join('')
+      : emptyBox('Привычек пока нет', 'Добавь первую: у неё появятся 7 клеточек недели и 180 клеточек марафона')) +
+      '<button type="button" class="btn hb-wide hb-add" data-hb-edit="">+ Добавить привычку</button>';
+  }
+
+  /* ---------- шторка: новая привычка или правка ---------- */
+  function hbSheet(id) {
+    const h = id ? hbList().find((x) => x.id === id) : null;
+    if (id && !h) return;
+    const today = localToday(), start = h ? h.start : today;
+    hbArm = false;
+    openSheet('<h3>' + (h ? 'Изменить привычку' : 'Новая привычка') + '</h3>' +
+      '<label class="fl" for="hbTitle">Название</label><input class="inp" id="hbTitle" autocomplete="off" maxlength="80" placeholder="Например: зарядка 10 минут" value="' + esc(h ? h.title : '') + '">' +
+      '<label class="fl" for="hbStart">Первый день марафона</label><input class="inp" id="hbStart" type="date" value="' + esc(start) + '">' +
+      '<div class="hint" id="hbEnd"></div>' +
+      '<div class="acts"><button class="btn pri" type="button" data-hb-save="' + esc(h ? h.id : '') + '">' + (h ? 'Сохранить' : 'Добавить') + '</button>' +
+      (h ? '<button class="btn warn wide" type="button" data-hb-del="' + esc(h.id) + '">Удалить привычку</button>' : '') + '</div>');
+    const st = document.getElementById('hbStart'), ti = document.getElementById('hbTitle');
+    const end = () => { document.getElementById('hbEnd').textContent = hbIsDate(st.value) ? HB_DAYS + ' дней, последний ' + hbDate(hbPlus(st.value, HB_DAYS - 1)) : 'Выбери дату'; };
+    st.addEventListener('input', end);
+    end();
+    ti.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') hbSave(h ? h.id : ''); });
+    if (!h) setTimeout(() => { if (document.contains(ti)) ti.focus(); }, 250);
+  }
+  const hbSend = (a) => send({ op: 'say', text: '/привычка ' + JSON.stringify(a), hab: a });
+  function hbHide() {
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    closeSheet();
+  }
+  function hbSave(id) {
+    const sheet = document.getElementById('sheet'), ti = document.getElementById('hbTitle'), st = document.getElementById('hbStart');
+    if (!ti || !sheet.classList.contains('on')) return;      /* шторка уже закрыта: второе нажатие не добавляет вторую привычку */
+    const title = ti.value.replace(/\s+/g, ' ').trim(), start = st.value;
+    if (!title) return toast('Напиши название привычки');
+    if (!hbIsDate(start)) return toast('Выбери первый день');
+    hbHide();
+    if (!id) {
+      hbSend({ op: 'add', id: 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title, start });
+      return toast('Привычка добавлена');
+    }
+    const h = hbList().find((x) => x.id === id);
+    if (!h || (h.title === title && h.start === start)) return;
+    hbSend({ op: 'edit', id, title, start });
+    toast('Сохранено');
+  }
+  function hbMark(id, date) {
+    const h = hbList().find((x) => x.id === id);
+    if (!h) return;
+    const s = hbStat(h, localToday());
+    if (date < h.start) return toast('Марафон начинается ' + hbDate(h.start) + '. Дату можно сменить карандашом');
+    if (date > s.end) return toast('Марафон закончился ' + hbDate(s.end));
+    if (date > localToday()) return toast('Этот день ещё не наступил');
+    const on = !h.marks.has(date);
+    hbSend({ op: 'mark', id, date, on });
+    if (hbOpen || date !== localToday()) toast(hbDate(date) + (on ? ': отмечено' : ': отметка снята'));
+  }
+  /* повторное нажатие на кнопку вкладки возвращает от одной привычки к списку: раньше обработчика планера */
+  document.addEventListener('click', (ev) => { if (ev.target.closest('.tab[data-v="habits"]')) hbOpen = null; }, true);
+  document.addEventListener('click', (ev) => {
+    const t = ev.target.closest('button');
+    if (!t) return;
+    const d = t.dataset;
+    if (d.hbMark) return hbMark(d.hbId, d.hbMark);
+    if (d.hbOpen) { hbScroll = window.scrollY; hbOpen = d.hbOpen; renderHabits(); return window.scrollTo(0, 0); }
+    if (d.hbBack) { hbOpen = null; renderHabits(); return window.scrollTo(0, hbScroll); }
+    if (d.hbEdit !== undefined) return hbSheet(d.hbEdit);
+    if (d.hbSave !== undefined) return hbSave(d.hbSave);
+    if (d.hbDel) {
+      if (!hbArm) { hbArm = true; t.classList.add('arm'); t.textContent = 'Точно удалить со всеми отметками?'; return; }
+      hbHide();
+      hbOpen = null;
+      hbSend({ op: 'del', id: d.hbDel });
+      toast('Привычка удалена');
+    }
+  });
+  window.renderHabits = renderHabits;
+
   /* ---------- снимок: ящик planer-relay, запасной вариант - память телефона ---------- */
   function onPult() { return typeof VIEW !== 'undefined' && VIEW === 'pult'; }
   function repaint() { if (onPult() && DATA) render(); }

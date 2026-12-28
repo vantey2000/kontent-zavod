@@ -364,3 +364,47 @@
 #v-pult .p-pi.p-hid .p-pn{color:var(--muted)}
 #v-pult .p-pi.p-hid .p-pb{background:transparent;box-shadow:inset 0 0 0 1px var(--rule)}
 #v-pult .p-pw{margin:4px 0 0;font-size:12px;line-height:1.35;color:var(--muted)}
+/* ---------- вкладка «Привычки» (28.12.2026) ---------- */
+/* кнопка «+» планера добавляет дело, здесь она мешала бы кнопке «Добавить привычку» */
+:root[data-view="habits"] .fab{display:none}
+/* шесть вкладок в ряд: «Привычки» обязаны помещаться и на узком экране */
+.tabs .tab{min-width:0;font-size:11px;letter-spacing:-.01em;white-space:nowrap}
+#v-habits .hb-card{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:6px 14px 14px;margin-bottom:10px}
+#v-habits .hb-top{display:flex;align-items:center;gap:6px}
+#v-habits .hb-name{flex:1;min-width:0;min-height:52px;padding:8px 0;text-align:left}
+#v-habits .hb-name b{display:block;font-weight:600;font-size:17px;line-height:1.25;overflow-wrap:anywhere}
+#v-habits .hb-name span{display:block;margin-top:3px;font-family:var(--f-mono);font-size:11px;color:var(--muted)}
+#v-habits .hb-name i{font-style:normal;color:var(--accent);font-size:14px;line-height:1}
+#v-habits .hb-pen{flex:none;width:44px;height:44px;margin-right:-10px;display:grid;place-items:center;color:var(--muted)}
+#v-habits .hb-pen svg{width:20px;height:20px}
+#v-habits .hb-week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin-top:4px}
+#v-habits .hb-d>span{display:block;text-align:center;font-family:var(--f-mono);font-size:11px;color:var(--muted);margin-bottom:4px}
+#v-habits .hb-d.hb-now>span{color:var(--ink);font-weight:700}
+/* клеточка: сделано = мята, прошёл без отметки = серая, впереди = пустая рамка, сегодня = красная рамка */
+#v-habits .hb-c{display:grid;place-items:center;width:100%;aspect-ratio:1;border-radius:10px;color:var(--muted);background:var(--surface-2)}
+#v-habits .hb-c svg{width:58%;height:58%;opacity:0}
+#v-habits .hb-c.hb-next{background:transparent;box-shadow:inset 0 0 0 1.5px var(--rule)}
+#v-habits .hb-c.hb-out{background:transparent;box-shadow:none;opacity:.5}
+#v-habits .hb-week .hb-c.hb-out::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--muted);grid-area:1/1}
+#v-habits .hb-c.hb-today{box-shadow:inset 0 0 0 2px var(--signal)}
+#v-habits .hb-c.hb-on{background:var(--mint);color:#fff}
+:root[data-theme="dark"] #v-habits .hb-c.hb-on{color:#0E1422}
+#v-habits .hb-c.hb-on svg{opacity:1}
+#v-habits .hb-c:active{transform:scale(.92)}
+#v-habits .hb-wide{display:block;width:100%;min-height:50px;margin-top:16px}
+#v-habits .hb-add{background:var(--ink);color:var(--bg)}
+/* одна привычка: все 180 клеточек */
+#v-habits .hb-back{min-height:44px;margin:-10px 0 0;padding-right:16px;color:var(--accent);font-weight:600;font-size:15px}
+#v-habits .hb-h{margin:2px 0 0;font-size:22px;line-height:1.2;font-weight:600;overflow-wrap:anywhere}
+#v-habits .hb-sub{margin:5px 0 0;font-family:var(--f-mono);font-size:11px;color:var(--muted)}
+#v-habits .hb-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+#v-habits .hb-stats div{padding:9px 12px;border-radius:14px;background:var(--surface)}
+#v-habits .hb-stats b{display:block;font-family:var(--f-display);font-weight:600;font-size:28px;line-height:1}
+#v-habits .hb-stats span{display:block;margin-top:4px;font-size:11px;color:var(--muted)}
+#v-habits .hb-mon{display:flex;justify-content:space-between;gap:8px;margin:14px 0 6px;font-family:var(--f-mono);font-size:11px;color:var(--muted)}
+#v-habits .hb-mon b{color:var(--ink)}
+#v-habits .hb-grid{display:grid;gap:5px}
+#v-habits .hb-grid .hb-c{border-radius:8px;font-family:var(--f-mono);font-size:11px;font-weight:500}
+#v-habits .hb-grid .hb-c.hb-on{font-weight:700}
+/* 60 px на кнопку панели при шести вкладках на экране 375 */
+.tabs .in{padding-left:max(6px,env(safe-area-inset-left,0px));padding-right:max(6px,env(safe-area-inset-right,0px))}

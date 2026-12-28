@@ -17,7 +17,7 @@ let DATA = null;
 // Новый заход встречает Пульт. Вернулся в течение 10 минут - открывается вкладка, на которой был
 // Список вкладок берётся из самой страницы: телефон до 10 минут держит в кэше прежний index.html без секции Пульта,
 // с ним этот файл обязан работать как раньше (старт с «Сегодня»), а не показывать пустой экран
-const VIEWS = ['pult', 'today', 'lists', 'week', 'ideas'].filter((v) => document.getElementById('v-' + v));
+const VIEWS = ['pult', 'habits', 'today', 'lists', 'week', 'ideas'].filter((v) => document.getElementById('v-' + v));
 const justHere = () => Date.now() - (store.get('seen') || 0) < 600000;
 let VIEW = (justHere() && VIEWS.includes(store.get('view')) && store.get('view')) || VIEWS[0] || 'today';
 let SEL = null;              // выбранный день недели
@@ -123,7 +123,7 @@ function pending() {
     if (waiting.has(p.cid)) return true;                                    // ещё не ушло в ящик
     if (p.cid && acked.has(p.cid)) return false;                            // бот выполнил
     if (!p.relay && DATA && upd > p.ts) return false;                       // старый путь через Telegram
-    return Date.now() - p.ts < 15 * 60e3;                                   // не висеть вечно
+    return Date.now() - p.ts < (p.hab ? 7 * 864e5 : 15 * 60e3);             // не висеть вечно; отметка привычки ждёт, пока Мак проснётся
   });
   if (fresh.length !== list.length) store.set('pending', fresh);
   return fresh;
@@ -131,7 +131,7 @@ function pending() {
 function send(action) {
   haptic('medium');
   const a = Object.assign({ cid: newCid(), ts: Date.now(), relay: true }, action);
-  if (a.op !== 'say') {
+  if (a.op !== 'say' || a.hab) {                 // hab: команда вкладки «Привычки», до ответа Мака живёт здесь же
     const list = store.get('pending') || [];
     list.push(a);
     store.set('pending', list);
@@ -142,7 +142,7 @@ function send(action) {
   render();
   flush();
 }
-const actOf = (a) => { const x = Object.assign({}, a); delete x.cid; delete x.ts; delete x.relay; return x; };
+const actOf = (a) => { const x = Object.assign({}, a); delete x.cid; delete x.ts; delete x.relay; delete x.hab; return x; };
 let flushing = false, failSince = 0;
 async function flush() {
   if (flushing || !outbox().length) return;
@@ -166,6 +166,7 @@ async function flush() {
   } finally { flushing = false; }
   if (DATA) renderHead();
   burst();
+  if (outbox().length && !failSince) flush();      // пока отправляли, нажали ещё: не ждать следующих 10 секунд
 }
 let burstT = [];
 function burst() {                         // бот забирает команду за ~5 секунд: подтянуть свежие данные пару раз
@@ -460,10 +461,20 @@ function drawPult() {                      // вкладка живёт в pult.
     if (el) el.innerHTML = '<div class="empty"><b>Пульт не открылся</b>Закрой планер и открой заново. Остальные вкладки работают</div>';
   }
 }
+function drawHabits() {                    // вкладка живёт в pult.js, как и Пульт
+  try {
+    if (typeof renderHabits !== 'function') throw new Error('pult.js не загрузился');
+    renderHabits();
+  } catch (e) {
+    if (window.console) console.error(e);
+    $('#v-habits').innerHTML = '<div class="empty"><b>Привычки не открылись</b>Закрой планер и открой заново. Отметки целы, остальные вкладки работают</div>';
+  }
+}
 function render() {
   $('#lock').classList.remove('on');
   renderHead();
   if (VIEW === 'pult') drawPult();
+  if (VIEW === 'habits') drawHabits();
   if (VIEW === 'today') renderToday();
   if (VIEW === 'week') renderWeek();
   if (VIEW === 'lists') renderLists();
